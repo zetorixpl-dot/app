@@ -295,14 +295,14 @@ let sem=false;
 const CLASSES=RAW.trim().split('\n').flatMap((ln,i)=>{
   if(ln.startsWith('#sem')){sem=true;return[]}
   const[d,s,e,sub,ty,room]=ln.split('|');
-  return[{id:'c'+i,kind:'class',d,s,e,sub,ty,room,title:SUBJ[sub],who:WHO[sub+' '+ty]||'',sem}];
+  return[{id:d.replace(/-/g,'')+s.replace(':','')+sub+ty,kind:'class',d,s,e,sub,ty,room,title:SUBJ[sub],who:WHO[sub+' '+ty]||'',sem}];
 });
 const byDay={};CLASSES.forEach(c=>(byDay[c.d]=byDay[c.d]||[]).push(c));
 
 // dane użytkownika
 const STORE='planpb.v1';
-let data={blocks:[],tasks:[]};
-try{const raw=localStorage.getItem(STORE);if(raw){const p=JSON.parse(raw);data={blocks:p.blocks||[],tasks:p.tasks||[]}}}catch(e){}
+let data={blocks:[],tasks:[],hidden:[]};
+try{const raw=localStorage.getItem(STORE);if(raw){const p=JSON.parse(raw);data={blocks:p.blocks||[],tasks:p.tasks||[],hidden:p.hidden||[]}}}catch(e){}
 const save=()=>{try{localStorage.setItem(STORE,JSON.stringify(data))}catch(e){}};
 const uid=()=>Math.random().toString(36).slice(2,9);
 
@@ -313,10 +313,12 @@ function blocksOn(k){
     return b.d===k;
   }).map(b=>({...b,kind:'block',occ:k}));
 }
-const itemsOn=k=>[...(byDay[k]||[]),...blocksOn(k)].sort((a,b)=>toMin(a.s)-toMin(b.s)||toMin(a.e)-toMin(b.e));
+const isHidden=c=>data.hidden.includes(c.id);
+const classesOn=k=>(byDay[k]||[]).filter(c=>!isHidden(c));
+const itemsOn=k=>[...classesOn(k),...blocksOn(k)].sort((a,b)=>toMin(a.s)-toMin(b.s)||toMin(a.e)-toMin(b.e));
 
 function nextClassAfter(k,min){
-  return CLASSES.find(c=>c.d>k||(c.d===k&&toMin(c.s)>min));
+  return CLASSES.find(c=>!isHidden(c)&&(c.d>k||(c.d===k&&toMin(c.s)>min)));
 }
 
 // ===== stan =====
@@ -353,7 +355,7 @@ function dayTitle(k){
 function stripHtml(k){
   const m=monday(k),t=today();let h='';
   for(let i=0;i<7;i++){
-    const dk=addDays(m,i),d=parse(dk),n=(byDay[dk]||[]).length+blocksOn(dk).length;
+    const dk=addDays(m,i),d=parse(dk),n=classesOn(dk).length+blocksOn(dk).length;
     const dots=Array.from({length:Math.min(n,4)},()=>'<i></i>').join('');
     h+=`<button class="d${dk===k?' sel':''}${dk===t?' today':''}${n?'':' free'}" data-day="${dk}" aria-label="${DAYS[d.getDay()]} ${longDate(dk)}"><span class="w">${DSH[d.getDay()]}</span><span class="n">${d.getDate()}</span><span class="dots">${dots}</span></button>`;
   }
@@ -448,6 +450,8 @@ function renderWeek(){
   const range=md.getMonth()===ed.getMonth()?`${md.getDate()}–${ed.getDate()} ${MON[ed.getMonth()]}`:`${md.getDate()} ${MON[md.getMonth()]} – ${ed.getDate()} ${MON[ed.getMonth()]}`;
   let h=`<div class="top"><div><h1>Tydzień</h1><div class="sub">${range}</div></div><div style="display:flex;gap:6px">${m!==monday(t)?'<button class="pill" data-go="thisweek">Ten</button>':''}<button class="pill" data-wk2="-1" aria-label="Poprzedni tydzień">‹</button><button class="pill" data-wk2="1" aria-label="Następny tydzień">›</button></div></div>`;
   h+= classes?`<div class="wstat"><span><b>${classes}</b> ${plural(classes,'zajęcia','zajęcia','zajęć')}</span><span><b>${dur(mins)}</b> na uczelni</span></div>`:`<div class="wstat"><span>Tydzień bez zajęć</span></div>`;
+  const hc=data.hidden.length;
+  if(hc) body+=`<button class="more" data-go="restore">Przywróć usunięte zajęcia (${hc})</button>`;
   return h+body;
 }
 
@@ -534,11 +538,17 @@ function drawAdd(){
 function openItem(id,occ){
   const c=CLASSES.find(x=>x.id===id);
   if(c){
-    const t=TYPES[c.ty];
+    const t=TYPES[c.ty],wd=parse(c.d).getDay();
+    const same=CLASSES.filter(x=>!isHidden(x)&&x.sub===c.sub&&x.ty===c.ty&&x.s===c.s&&x.d>=c.d&&parse(x.d).getDay()===wd);
     openSheet(`<h2>${esc(c.title)}</h2><div class="lead">${tagHtml(c)}<span>${t[1]}</span></div>
       <dl class="kv"><dt>Kiedy</dt><dd>${DAYS[parse(c.d).getDay()]} ${dm(c.d)}, ${c.s}–${c.e}</dd><dt>Sala</dt><dd class="room" style="font-size:15px;color:var(--tx)">${esc(c.room)}</dd>${c.who?`<dt>Prowadzi</dt><dd>${esc(c.who)}</dd>`:''}</dl>
       ${c.sem?'<div class="note" style="margin:0 0 8px">Z planu semestralnego, sprawdź w USOS.</div>':''}
-      <button class="btn ghost" id="addFor">Dodaj zadanie z tego przedmiotu</button>`);
+      <button class="btn ghost" id="addFor">Dodaj zadanie z tego przedmiotu</button>
+      <button class="btn danger" id="hideOne">Usuń te zajęcia (${dm(c.d)})</button>
+      ${same.length>1?`<button class="btn danger" id="hideAll">Usuń wszystkie: ${DSH[parse(c.d).getDay()].toLowerCase()} ${c.s} (${same.length}×)</button>`:''}`);
+    const hide=ids=>{data.hidden=[...new Set([...data.hidden,...ids])];save();closeSheet();render()};
+    document.getElementById('hideOne').onclick=()=>hide([c.id]);
+    if(same.length>1)document.getElementById('hideAll').onclick=()=>hide(same.map(x=>x.id));
     document.getElementById('addFor').onclick=()=>openAdd('task',{sub:['TOM','BHP','WF'].includes(c.sub)?'':c.sub});
     return;
   }
@@ -574,6 +584,7 @@ document.addEventListener('click',e=>{
   else if(ds.go==='today'){state.sel=today();render()}
   else if(ds.go==='thisweek'){state.week=monday(today());render()}
   else if(ds.go==='done'){state.showDone=!state.showDone;render()}
+  else if(ds.go==='restore'){data.hidden=[];save();render()}
   else if(ds.open){openItem(ds.open,ds.occ)}
   else if(ds.tick){const t=data.tasks.find(x=>x.id===ds.tick);if(t){t.done=!t.done;t.doneAt=Date.now();save();render()}}
   else if(ds.task){openTask(ds.task)}
